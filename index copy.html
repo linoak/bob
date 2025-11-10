@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>PWA 應急工具箱</title>
+    <link rel="manifest" href="/manifest.json">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        /* 確保全螢幕高度和響應式字體 */
+        html, body {
+            height: 100%;
+            margin: 0;
+            background-color: #f8f9fa;
+        }
+        .container-fluid {
+            min-height: 100%;
+        }
+        .feature-card {
+            border-radius: 1rem;
+            box-shadow: 0 4px 8px rgba(0,0,0,.1);
+            padding: 20px;
+            margin-bottom: 20px;
+        }
+        .display-4 {
+            font-size: 2.5rem;
+        }
+        /* SOS 螢幕燈號的覆蓋層 */
+        #sosLightScreen {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background-color: black;
+            z-index: 1000;
+            display: none;
+        }
+        /* 響應式按鈕大小 */
+        .btn-feature {
+            width: 100%;
+            min-height: 80px;
+            font-size: 1.25rem;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="sosLightScreen"></div>
+
+    <div class="container-fluid d-flex flex-column">
+        <header class="p-3 text-center bg-dark text-danger shadow">
+            <h1>PWA 應急工具箱</h1>
+            <p class="lead mb-0">地理位置 · 手電筒 · SOS 信號</p>
+        </header>
+
+        <main class="flex-grow-1 p-3 p-md-5">
+            <div class="row">
+                <div class="col-12 feature-card bg-light">
+                    <h2 class="mb-3 text-primary">1. 我的位置</h2>
+                    <div class="row mb-3">
+                        <div class="col-6">
+                            <p class="mb-0 text-muted">緯度 (Latitude):</p>
+                            <h4 id="latitude" class="text-dark">---</h4>
+                        </div>
+                        <div class="col-6">
+                            <p class="mb-0 text-muted">經度 (Longitude):</p>
+                            <h4 id="longitude" class="text-dark">---</h4>
+                        </div>
+                    </div>
+                    <button id="getLocationBtn" class="btn btn-info btn-feature">
+                        取得當前位置
+                    </button>
+                    <p id="geoError" class="mt-2 text-danger small"></p>
+                </div>
+
+                <div class="col-12 feature-card bg-white">
+                    <h2 class="mb-3 text-success">2. 手電筒 (Flashlight)</h2>
+                    <button id="toggleFlashlightBtn" class="btn btn-primary btn-feature" data-state="off">
+                        開啟手電筒
+                    </button>
+                    <p id="flashlightStatus" class="mt-2 text-success small"></p>
+                </div>
+
+                <div class="col-12 feature-card bg-light">
+                    <h2 class="mb-3 text-danger">3. SOS 求救信號</h2>
+                    <button id="toggleSOSBtn" class="btn btn-danger btn-feature" data-state="off">
+                        啟動 SOS
+                    </button>
+                    <p class="mt-2 text-muted small">將使用手機背部閃光燈發送摩斯信號。</p>
+                </div>
+            </div>
+        </main>
+        
+        <footer class="p-3 text-center text-muted small border-top">
+            PWA 範例 | 確保裝置支持相機權限和 `MediaDevices` API
+        </footer>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    
+    <script>
+        // --- PWA Service Worker 註冊 ---
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('/service-worker.js')
+                    .then(registration => {
+                        console.log('Service Worker 註冊成功:', registration.scope);
+                    })
+                    .catch(error => {
+                        console.log('Service Worker 註冊失敗:', error);
+                    });
+            });
+        }
+
+        // --- 共享資源與控制變數 ---
+        let mediaStream = null;
+        let videoTrack = null;
+        let sosTimeoutId = null; 
+        let isFlashlightActive = false;
+        let isSOSFlashActive = false;
+
+        const flashlightBtn = document.getElementById('toggleFlashlightBtn');
+        const flashlightStatus = document.getElementById('flashlightStatus');
+        const sosBtn = document.getElementById('toggleSOSBtn');
+        const sosLightScreen = document.getElementById('sosLightScreen');
+        const geoError = document.getElementById('geoError');
+
+        // --- 輔助函式: 停止並釋放相機資源 (核心清理函數) ---
+        function stopCameraResource() {
+            // 1. 嘗試關閉閃光燈（無論是手電筒還是 SOS）
+            if (videoTrack) {
+                try {
+                    videoTrack.applyConstraints({ advanced: [{ torch: false }] });
+                } catch (e) {
+                    console.warn('嘗試關閉 torch 發生錯誤:', e);
+                }
+            }
+            
+            // 2. 停止並釋放相機媒體串流
+            if (mediaStream) {
+                mediaStream.getTracks().forEach(track => track.stop());
+                mediaStream = null;
+                videoTrack = null;
+            }
+
+            // 3. 重置所有活動狀態標誌
+            isFlashlightActive = false;
+            isSOSFlashActive = false;
+
+            // 4. 重置所有按鈕的視覺狀態
+            resetFlashlightButton();
+            resetSOSButton();
+        }
+
+        // 重置手電筒按鈕的視覺狀態
+        function resetFlashlightButton() {
+            flashlightBtn.setAttribute('data-state', 'off');
+            flashlightBtn.textContent = '開啟手電筒';
+            flashlightBtn.classList.remove('btn-warning');
+            flashlightBtn.classList.add('btn-primary');
+            flashlightStatus.textContent = '';
+        }
+
+        // 重置 SOS 按鈕及螢幕燈號的視覺狀態
+        function resetSOSButton() {
+            sosBtn.setAttribute('data-state', 'off');
+            sosBtn.textContent = '啟動 SOS';
+            sosBtn.classList.remove('btn-success');
+            sosBtn.classList.add('btn-danger');
+            sosLightScreen.style.display = 'none';
+        }
+
+        // --- 輔助函式: 獨立控制閃光燈 (硬體) ---
+        async function setFlashlightPower(on) {
+            if (!videoTrack) return false;
+            try {
+                await videoTrack.applyConstraints({
+                    advanced: [{ torch: on }]
+                });
+                return true;
+            } catch (e) {
+                console.error("控制閃光燈失敗:", e);
+                return false;
+            }
+        }
+
+
+        // -----------------------------------------------------
+        // 1. 取得使用者所在位置的緯度和經度 (Geolocation)
+        // -----------------------------------------------------
+
+        document.getElementById('getLocationBtn').addEventListener('click', () => {
+            if (navigator.geolocation) {
+                document.getElementById('latitude').textContent = '取得中...';
+                document.getElementById('longitude').textContent = '取得中...';
+                geoError.textContent = '';
+                
+                navigator.geolocation.getCurrentPosition(
+                    (position) => {
+                        const lat = position.coords.latitude;
+                        const lon = position.coords.longitude;
+                        document.getElementById('latitude').textContent = lat.toFixed(6);
+                        document.getElementById('longitude').textContent = lon.toFixed(6);
+                    },
+                    (error) => {
+                        let message = '無法取得位置: ';
+                        switch(error.code) {
+                            case error.PERMISSION_DENIED:
+                                message += "請允許位置存取權限。";
+                                break;
+                            case error.POSITION_UNAVAILABLE:
+                                message += "位置資訊無法取得。";
+                                break;
+                            case error.TIMEOUT:
+                                message += "取得位置逾時。";
+                                break;
+                            default:
+                                message += `錯誤碼: ${error.code}`;
+                                break;
+                        }
+                        document.getElementById('latitude').textContent = message;
+                        document.getElementById('longitude').textContent = 'N/A';
+                        geoError.textContent = message;
+                    },
+                    { enableHighAccuracy: true, timeout: 5000, maximumAge: 0 }
+                );
+            } else {
+                document.getElementById('latitude').textContent = '您的瀏覽器不支援地理定位。';
+                document.getElementById('longitude').textContent = 'N/A';
+            }
+        });
+
+
+        // -----------------------------------------------------
+        // 2. 手電筒開關 (Flashlight)
+        // -----------------------------------------------------
+
+        async function startFlashlight() {
+            // 確保先停止 SOS 或釋放舊資源
+            if (isSOSFlashActive) stopSOSFlash(); 
+            else stopCameraResource(); 
+
+            try {
+                // 1. 取得相機權限和串流 (使用後置鏡頭 'environment')
+                mediaStream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { facingMode: 'environment' } 
+                });
+                videoTrack = mediaStream.getVideoTracks()[0];
+                
+                // 2. 檢查是否支援手電筒
+                const capabilities = videoTrack.getCapabilities();
+                const supportsTorch = 'torch' in capabilities;
+                
+                if (supportsTorch) {
+                    // 3. 開啟手電筒
+                    const success = await setFlashlightPower(true);
+                    
+                    if (success) {
+                        isFlashlightActive = true;
+                        // 更新按鈕狀態
+                        flashlightBtn.setAttribute('data-state', 'on');
+                        flashlightBtn.textContent = '關閉手電筒';
+                        flashlightBtn.classList.remove('btn-primary');
+                        flashlightBtn.classList.add('btn-warning');
+                        flashlightStatus.textContent = '手電筒已開啟 (硬體閃光燈)';
+                    } else {
+                        flashlightStatus.textContent = '❌ 無法開啟閃光燈。';
+                        stopCameraResource(); 
+                    }
+                } else {
+                    flashlightStatus.textContent = '❌ 裝置或瀏覽器不支援閃光燈控制。';
+                    stopCameraResource(); 
+                }
+            } catch (err) {
+                console.error("手電筒啟動錯誤:", err);
+                flashlightStatus.textContent = '❌ 無法啟動手電筒 (需要相機權限)。';
+                stopCameraResource();
+            }
+        }
+
+        function stopFlashlight() {
+            if (!isFlashlightActive) return;
+            stopCameraResource(); // 停止相機資源會自動重置所有相關狀態和按鈕
+        }
+
+        flashlightBtn.addEventListener('click', () => {
+            const currentState = flashlightBtn.getAttribute('data-state');
+            if (currentState === 'on') {
+                stopFlashlight();
+            } else {
+                startFlashlight();
+            }
+        });
+
+
+        // -----------------------------------------------------
+        // 3. SOS 求救燈號 (SOS Signal)
+        // -----------------------------------------------------
+
+        // SOS 摩斯密碼模式 (時間單位: 毫秒)
+        // 點 (dot) = 150ms 開/關, 劃 (dash) = 450ms 開/關, 間隔 = 1500ms 關
+        const SOSPattern = [
+            // S (點點點)
+            { duration: 150, light: true }, { duration: 150, light: false },
+            { duration: 150, light: true }, { duration: 150, light: false },
+            { duration: 150, light: true }, { duration: 450, light: false }, // 字內間隔
+
+            // O (劃劃劃)
+            { duration: 450, light: true }, { duration: 150, light: false },
+            { duration: 450, light: true }, { duration: 150, light: false },
+            { duration: 450, light: true }, { duration: 450, light: false }, // 字內間隔
+
+            // S (點點點)
+            { duration: 150, light: true }, { duration: 150, light: false },
+            { duration: 150, light: true }, { duration: 150, light: false },
+            { duration: 150, light: true }, { duration: 1500, light: false } // 循環間隔
+        ];
+        let patternIndex = 0;
+
+        // 遞迴執行 SOS 模式
+        function runSOSPattern(supportsFlashlight) {
+            if (!isSOSFlashActive) {
+                if (supportsFlashlight) setFlashlightPower(false); // 確保閃光燈關閉
+                sosLightScreen.style.display = 'none';
+                sosTimeoutId = null;
+                return;
+            }
+
+            const step = SOSPattern[patternIndex];
+            
+            // 1. 控制硬體閃光燈 (如果支援)
+            if (supportsFlashlight) {
+                setFlashlightPower(step.light);
+            }
+
+            // 2. 輔助/備用螢幕閃爍 (全螢幕白光)
+           // sosLightScreen.style.backgroundColor = step.light ? 'white' : 'black';
+            
+            // 3. 設定下一個步驟
+            sosTimeoutId = setTimeout(() => {
+                patternIndex = (patternIndex + 1) % SOSPattern.length;
+                runSOSPattern(supportsFlashlight);
+        0    }, step.duration);
+        }
+
+        async function startSOSFlash() {
+            if (isFlashlightActive) stopFlashlight(); 
+            else stopCameraResource(); 
+
+            let supportsFlashlight = false;
+            isSOSFlashActive = true;
+            patternIndex = 0;
+            
+            try {
+                // 1. 取得相機資源 (只在需要時才獲取)
+                if (!videoTrack) { 
+                    mediaStream = await navigator.mediaDevices.getUserMedia({ 
+                        video: { facingMode: 'environment' } 
+                    });
+                    videoTrack = mediaStream.getVideoTracks()[0];
+                }
+                
+                // 2. 檢查是否支援閃光燈
+                if (videoTrack && videoTrack.getCapabilities) {
+                    const capabilities = videoTrack.getCapabilities();
+                    supportsFlashlight = 'torch' in capabilities;
+                }
+                
+                if (supportsFlashlight) {
+                    // 啟動硬體閃光燈 SOS
+                    flashlightStatus.textContent = 'SOS 信號已啟動 (硬體閃光燈)';
+                    sosBtn.textContent = '停止 SOS (閃光燈)';
+                } else {
+                    // 僅使用螢幕閃爍
+                    flashlightStatus.textContent = '❌ 裝置不支援閃光燈，僅使用螢幕閃爍。';
+                    sosBtn.textContent = '停止 SOS (螢幕)';
+                }
+                
+            } catch (err) {
+                // 權限被拒或取得相機失敗，退回使用螢幕閃爍
+                console.error("SOS 啟動錯誤:", err);
+                supportsFlashlight = false;
+                flashlightStatus.textContent = '❌ 無法取得相機權限，僅使用螢幕閃爍。';
+                sosBtn.textContent = '停止 SOS (螢幕)';
+            }
+            
+            // 3. 開始 SOS 循環 (無論是否支援硬體閃光燈，螢幕都會閃爍)
+            sosBtn.setAttribute('data-state', 'on');
+            sosBtn.classList.remove('btn-danger');
+            sosBtn.classList.add('btn-success');
+           // sosLightScreen.style.display = 'block';
+            
+            runSOSPattern(supportsFlashlight);
+        }
+
+        function stopSOSFlash() {
+            if (!isSOSFlashActive) return;
+
+            if (sosTimeoutId !== null) {
+                clearTimeout(sosTimeoutId); 
+                sosTimeoutId = null; 
+            }
+            
+            // 確保調用 stopCameraResource 來完全停止閃光燈並釋放相機
+            stopCameraResource(); // 會將 isSOSFlashActive 設為 false
+        }
+
+        sosBtn.addEventListener('click', () => {
+            const currentState = sosBtn.getAttribute('data-state');
+            if (currentState === 'off') {
+                startSOSFlash();
+            } else {
+                stopSOSFlash();
+            }
+        });
+    </script>
+</body>
+</html>

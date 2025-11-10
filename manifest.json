@@ -1,0 +1,22 @@
+{
+    "name": "PWA 應急工具箱",
+    "short_name": "應急工具",
+    "start_url": "./",
+    "display": "standalone",
+    "background_color": "#f8f9fa",
+    "theme_color": "#212529",
+    "description": "一個支援地理位置、手電筒和 SOS 信號的 PWA 應用程式。",
+    "icons": [
+        {
+            "src": "icon-192.png",
+            "sizes": "192x192",
+            "type": "image/png"
+        },
+        {
+            "src": "icon-512.png",
+            "sizes": "512x512",
+            "type": "image/png"
+        }
+    ]
+    
+}

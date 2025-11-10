@@ -1,0 +1,22 @@
+/* style.css */
+body {
+    padding-top: 20px;
+    background-color: #f8f9fa;
+}
+
+/* SOS 燈號專用全螢幕遮罩 */
+.sos-light-screen {
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    background-color: black;
+    z-index: 9999; /* 確保它在最上層 */
+    display: none; /* 預設隱藏 */
+}
+
+/* 使 Bootstrap 圖標 (icons) 更美觀 */
+.btn i {
+    margin-right: 5px;
+}
